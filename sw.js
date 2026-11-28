@@ -1,5 +1,5 @@
 // Bump this version whenever you change app files so phones pick up the update.
-const CACHE = 'groceries-v1';
+const CACHE = 'groceries-v2';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'manifest.json', 'icon-180.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {

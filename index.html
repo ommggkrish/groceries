@@ -53,6 +53,22 @@
       <ul id="entries" class="list"></ul>
       <p id="empty" class="empty">No bills yet. Add one on the Add page.</p>
 
+      <h2>Backup</h2>
+      <div class="sync-box">
+        <p id="sync-status" class="sync-status"></p>
+        <div id="sync-setup">
+          <p class="hint">Paste your Google Sheet link to back up and restore your bills.</p>
+          <input id="sync-link" type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false"
+                 placeholder="https://script.google.com/macros/s/…/exec" aria-label="Google Sheet link">
+          <button id="sync-connect" type="button" class="primary small">Connect</button>
+          <p id="sync-error" class="msg error"></p>
+        </div>
+        <div id="sync-connected" class="row" hidden>
+          <button id="sync-now" type="button" class="secondary inline">Sync now</button>
+          <button id="sync-disconnect" type="button" class="secondary inline danger">Disconnect</button>
+        </div>
+      </div>
+
       <button id="export" type="button" class="secondary">Export backup (CSV)</button>
     </section>
   </main>

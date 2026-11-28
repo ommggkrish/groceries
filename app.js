@@ -1,12 +1,19 @@
 (() => {
   const KEY = 'grocery-entries';
+  const LINK_KEY = 'grocery-sync-link';
+  const PENDING_KEY = 'grocery-pending';
+  const LAST_SYNC_KEY = 'grocery-last-sync';
   const $ = (id) => document.getElementById(id);
 
   // ---------- storage ----------
-  function load() {
-    try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; }
+  function readJSON(key, fallback) {
+    try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
   }
-  function save(list) { localStorage.setItem(KEY, JSON.stringify(list)); }
+  const load = () => readJSON(KEY, []);
+  const save = (list) => localStorage.setItem(KEY, JSON.stringify(list));
+  const getLink = () => localStorage.getItem(LINK_KEY) || '';
+  const loadPending = () => readJSON(PENDING_KEY, { add: [], del: [] });
+  const savePending = (p) => localStorage.setItem(PENDING_KEY, JSON.stringify(p));
 
   // ---------- helpers ----------
   const fmt = (cents) => '€' + (cents / 100).toFixed(2);
@@ -18,8 +25,7 @@
   // Monday of the week containing d
   function weekStart(d) {
     const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-    const day = (x.getDay() + 6) % 7; // Mon=0 ... Sun=6
-    x.setDate(x.getDate() - day);
+    x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
     return x;
   }
   const monthKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
@@ -30,6 +36,150 @@
     const cents = Math.round(parseFloat(s) * 100);
     return cents > 0 ? cents : null;
   }
+
+  // ---------- data changes (local first, then queued for the sheet) ----------
+  function addEntry(entry) {
+    save([...load(), entry]);
+    if (getLink()) {
+      const p = loadPending();
+      p.add.push(entry);
+      savePending(p);
+    }
+    sync();
+  }
+
+  function deleteEntry(id) {
+    save(load().filter((x) => x.id !== id));
+    if (getLink()) {
+      const p = loadPending();
+      p.add = p.add.filter((x) => x.id !== id);
+      if (!p.del.includes(id)) p.del.push(id);
+      savePending(p);
+    }
+    sync();
+  }
+
+  // ---------- Google Sheet sync ----------
+  let syncing = false;
+  let syncAgain = false;
+  let lastError = '';
+
+  async function callSheet(link, body) {
+    const res = await fetch(link, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // avoids a CORS preflight
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    if (data.error) throw new Error(data.error);
+    if (!Array.isArray(data.entries)) throw new Error('Unexpected reply');
+    return data.entries;
+  }
+
+  // Sends queued adds/deletes, then replaces local data with what the sheet has.
+  async function sync() {
+    const link = getLink();
+    if (!link) { renderSync(); return; }
+    if (syncing) { syncAgain = true; return; }
+    syncing = true;
+    renderSync();
+    try {
+      const sent = loadPending();
+      const server = await callSheet(link, { add: sent.add, del: sent.del });
+
+      // drop what we just sent; keep anything queued while the request was in flight
+      const now = loadPending();
+      const sentAdd = new Set(sent.add.map((x) => x.id));
+      const sentDel = new Set(sent.del);
+      now.add = now.add.filter((x) => !sentAdd.has(x.id));
+      now.del = now.del.filter((id) => !sentDel.has(id));
+      savePending(now);
+
+      const del = new Set(now.del);
+      const merged = server.filter((x) => !del.has(x.id));
+      const ids = new Set(merged.map((x) => x.id));
+      for (const x of now.add) if (!ids.has(x.id)) merged.push(x);
+      save(merged);
+
+      localStorage.setItem(LAST_SYNC_KEY, new Date().toISOString());
+      lastError = '';
+    } catch (err) {
+      lastError = navigator.onLine === false ? 'offline' : 'error';
+    } finally {
+      syncing = false;
+    }
+    if (syncAgain) { syncAgain = false; return sync(); }
+    render();
+  }
+
+  function renderSync() {
+    const link = getLink();
+    $('sync-setup').hidden = !!link;
+    $('sync-connected').hidden = !link;
+    const status = $('sync-status');
+    status.classList.remove('ok', 'warn');
+    if (!link) {
+      status.textContent = 'Not backed up. If you delete the app, your bills are lost.';
+      status.classList.add('warn');
+      return;
+    }
+    const p = loadPending();
+    const waiting = p.add.length + p.del.length;
+    if (syncing) {
+      status.textContent = 'Syncing with Google Sheet…';
+    } else if (lastError) {
+      status.textContent = (lastError === 'offline' ? 'Offline' : 'Could not reach Google Sheet') +
+        (waiting ? ` · ${waiting} change${waiting > 1 ? 's' : ''} will upload later` : '');
+      status.classList.add('warn');
+    } else {
+      const t = localStorage.getItem(LAST_SYNC_KEY);
+      const when = t ? new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+      status.textContent = '✓ Backed up to Google Sheet' + (when ? ` · ${when}` : '');
+      status.classList.add('ok');
+    }
+  }
+
+  $('sync-connect').addEventListener('click', async () => {
+    const input = $('sync-link');
+    const link = input.value.trim();
+    const err = $('sync-error');
+    err.textContent = '';
+    if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(link)) {
+      err.textContent = 'That doesn\'t look like the Web app link. It should start with https://script.google.com/macros/s/ and end with /exec';
+      return;
+    }
+    const btn = $('sync-connect');
+    btn.disabled = true;
+    btn.textContent = 'Connecting…';
+    try {
+      // upload whatever is on the phone now; the sheet ignores bills it already has
+      const local = load();
+      const server = await callSheet(link, { add: local, del: [] });
+      localStorage.setItem(LINK_KEY, link);
+      savePending({ add: [], del: [] });
+      save(server);
+      localStorage.setItem(LAST_SYNC_KEY, new Date().toISOString());
+      lastError = '';
+      input.value = '';
+      render();
+    } catch {
+      err.textContent = 'Could not connect. Check the link and your internet, then try again.';
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Connect';
+    }
+  });
+
+  $('sync-disconnect').addEventListener('click', () => {
+    if (!confirm('Stop backing up to Google Sheet? Bills stay on this phone and in the sheet.')) return;
+    localStorage.removeItem(LINK_KEY);
+    localStorage.removeItem(PENDING_KEY);
+    localStorage.removeItem(LAST_SYNC_KEY);
+    render();
+  });
+
+  $('sync-now').addEventListener('click', () => sync());
 
   // ---------- tabs ----------
   document.querySelectorAll('.tab').forEach((btn) => {
@@ -61,9 +211,7 @@
     const cents = parseAmount(amountEl.value);
     if (cents === null) { showMsg('Enter an amount like 9 or 9,50', true); return; }
     const date = dateEl.value || isoDate(new Date());
-    const list = load();
-    list.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), amount: cents, date });
-    save(list);
+    addEntry({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), amount: cents, date });
     amountEl.value = '';
     amountEl.blur();
     dateEl.value = isoDate(new Date());
@@ -87,7 +235,6 @@
     const thisWeek = isoDate(weekStart(now));
     const thisMonth = monthKey(now);
 
-    // totals per week / month
     const byWeek = {}, byMonth = {};
     for (const e of list) {
       const d = parseISO(e.date);
@@ -137,12 +284,11 @@
       let label;
       if (mode === 'week') {
         const s = parseISO(k), e = new Date(s); e.setDate(e.getDate() + 6);
-        label = `${s.getDate()} ${MONTHS[s.getMonth()]} – ${e.getDate()} ${MONTHS[e.getMonth()]} ${e.getFullYear()}`;
-        if (k === thisWeek) label = 'This week';
+        label = k === thisWeek ? 'This week'
+          : `${s.getDate()} ${MONTHS[s.getMonth()]} – ${e.getDate()} ${MONTHS[e.getMonth()]} ${e.getFullYear()}`;
       } else {
         const [y, m] = k.split('-').map(Number);
-        label = `${MONTHS[m - 1]} ${y}`;
-        if (k === thisMonth) label = 'This month';
+        label = k === thisMonth ? 'This month' : `${MONTHS[m - 1]} ${y}`;
       }
       const li = document.createElement('li');
       li.innerHTML = `<span></span><span class="amt"></span>`;
@@ -162,14 +308,12 @@
       li.children[0].textContent = `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
       li.querySelector('.amt').textContent = fmt(e.amount);
       li.querySelector('.del').addEventListener('click', () => {
-        if (confirm(`Delete ${fmt(e.amount)} from ${li.children[0].textContent}?`)) {
-          save(load().filter((x) => x.id !== e.id));
-          render();
-        }
+        if (confirm(`Delete ${fmt(e.amount)} from ${li.children[0].textContent}?`)) deleteEntry(e.id);
       });
       entries.append(li);
     }
     $('empty').style.display = list.length ? 'none' : 'block';
+    renderSync();
   }
 
   // ---------- export ----------
@@ -188,10 +332,13 @@
     }
   });
 
-  // ---------- offline ----------
+  // ---------- offline / background ----------
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
+  window.addEventListener('online', () => sync());
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
 
   render();
+  sync();
 })();
