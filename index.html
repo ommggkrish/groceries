@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <title>Groceries</title>
+  <meta name="theme-color" content="#16a34a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Groceries">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <link rel="icon" href="icon-180.png">
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <!-- Page 1: Add -->
+    <section id="page-add" class="page active">
+      <h1>Add bill</h1>
+      <form id="add-form" autocomplete="off">
+        <label class="amount-wrap">
+          <span class="currency">€</span>
+          <input id="amount" type="text" inputmode="decimal" placeholder="0.00" aria-label="Bill total in euros">
+        </label>
+        <label class="date-row">
+          <span>Date</span>
+          <input id="date" type="date">
+        </label>
+        <button type="submit" class="primary">Save</button>
+        <p id="msg" class="msg" role="status"></p>
+      </form>
+    </section>
+
+    <!-- Page 2: Spending -->
+    <section id="page-stats" class="page">
+      <h1>Spending</h1>
+      <div class="cards">
+        <div class="card"><div class="label">This week</div><div id="week-total" class="big">€0.00</div></div>
+        <div class="card"><div class="label">This month</div><div id="month-total" class="big">€0.00</div></div>
+      </div>
+
+      <div class="segmented" role="tablist">
+        <button id="mode-week" class="seg active" type="button">Weekly</button>
+        <button id="mode-month" class="seg" type="button">Monthly</button>
+      </div>
+
+      <div id="chart" class="chart" aria-hidden="true"></div>
+      <ul id="periods" class="list"></ul>
+
+      <h2>Recent bills</h2>
+      <ul id="entries" class="list"></ul>
+      <p id="empty" class="empty">No bills yet. Add one on the Add page.</p>
+
+      <button id="export" type="button" class="secondary">Export backup (CSV)</button>
+    </section>
+  </main>
+
+  <nav class="tabbar">
+    <button class="tab active" data-page="page-add" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      <span>Add</span>
+    </button>
+    <button class="tab" data-page="page-stats" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>
+      <span>Spending</span>
+    </button>
+  </nav>
+
+  <script src="app.js"></script>
+</body>
+</html>

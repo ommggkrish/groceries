@@ -1,0 +1,197 @@
+(() => {
+  const KEY = 'grocery-entries';
+  const $ = (id) => document.getElementById(id);
+
+  // ---------- storage ----------
+  function load() {
+    try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; }
+  }
+  function save(list) { localStorage.setItem(KEY, JSON.stringify(list)); }
+
+  // ---------- helpers ----------
+  const fmt = (cents) => '€' + (cents / 100).toFixed(2);
+  const pad = (n) => String(n).padStart(2, '0');
+  const isoDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const parseISO = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+  const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
+  // Monday of the week containing d
+  function weekStart(d) {
+    const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    const day = (x.getDay() + 6) % 7; // Mon=0 ... Sun=6
+    x.setDate(x.getDate() - day);
+    return x;
+  }
+  const monthKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+
+  function parseAmount(str) {
+    const s = str.trim().replace(/\s/g, '').replace(',', '.');
+    if (!/^\d+(\.\d{0,2})?$/.test(s)) return null;
+    const cents = Math.round(parseFloat(s) * 100);
+    return cents > 0 ? cents : null;
+  }
+
+  // ---------- tabs ----------
+  document.querySelectorAll('.tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b === btn));
+      document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === btn.dataset.page));
+      if (btn.dataset.page === 'page-stats') render();
+      window.scrollTo(0, 0);
+    });
+  });
+
+  // ---------- add page ----------
+  const amountEl = $('amount');
+  const dateEl = $('date');
+  const msgEl = $('msg');
+  dateEl.value = isoDate(new Date());
+  dateEl.max = isoDate(new Date());
+  let msgTimer;
+
+  function showMsg(text, isError) {
+    msgEl.textContent = text;
+    msgEl.classList.toggle('error', !!isError);
+    clearTimeout(msgTimer);
+    msgTimer = setTimeout(() => { msgEl.textContent = ''; }, 2500);
+  }
+
+  $('add-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const cents = parseAmount(amountEl.value);
+    if (cents === null) { showMsg('Enter an amount like 9 or 9,50', true); return; }
+    const date = dateEl.value || isoDate(new Date());
+    const list = load();
+    list.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), amount: cents, date });
+    save(list);
+    amountEl.value = '';
+    amountEl.blur();
+    dateEl.value = isoDate(new Date());
+    showMsg('Saved ' + fmt(cents));
+  });
+
+  // ---------- spending page ----------
+  let mode = 'week';
+  $('mode-week').addEventListener('click', () => setMode('week'));
+  $('mode-month').addEventListener('click', () => setMode('month'));
+  function setMode(m) {
+    mode = m;
+    $('mode-week').classList.toggle('active', m === 'week');
+    $('mode-month').classList.toggle('active', m === 'month');
+    render();
+  }
+
+  function render() {
+    const list = load();
+    const now = new Date();
+    const thisWeek = isoDate(weekStart(now));
+    const thisMonth = monthKey(now);
+
+    // totals per week / month
+    const byWeek = {}, byMonth = {};
+    for (const e of list) {
+      const d = parseISO(e.date);
+      const wk = isoDate(weekStart(d));
+      const mk = monthKey(d);
+      byWeek[wk] = (byWeek[wk] || 0) + e.amount;
+      byMonth[mk] = (byMonth[mk] || 0) + e.amount;
+    }
+    $('week-total').textContent = fmt(byWeek[thisWeek] || 0);
+    $('month-total').textContent = fmt(byMonth[thisMonth] || 0);
+
+    // chart: last 8 weeks or last 6 months (including empty ones)
+    const bars = [];
+    if (mode === 'week') {
+      const start = weekStart(now);
+      for (let i = 7; i >= 0; i--) {
+        const d = new Date(start); d.setDate(d.getDate() - 7 * i);
+        bars.push({ label: `${d.getDate()} ${MONTHS[d.getMonth()]}`, value: byWeek[isoDate(d)] || 0 });
+      }
+    } else {
+      for (let i = 5; i >= 0; i--) {
+        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+        bars.push({ label: MONTHS[d.getMonth()], value: byMonth[monthKey(d)] || 0 });
+      }
+    }
+    const max = Math.max(1, ...bars.map((b) => b.value));
+    const chart = $('chart');
+    chart.innerHTML = '';
+    for (const b of bars) {
+      const col = document.createElement('div');
+      col.className = 'bar-col';
+      const bar = document.createElement('div');
+      bar.className = 'bar' + (b.value ? '' : ' zero');
+      bar.style.height = (b.value / max) * 100 + '%';
+      const lbl = document.createElement('div');
+      lbl.className = 'bar-label';
+      lbl.textContent = b.label;
+      col.append(bar, lbl);
+      chart.append(col);
+    }
+
+    // period list (newest first, only periods with spending)
+    const periods = $('periods');
+    periods.innerHTML = '';
+    const src = mode === 'week' ? byWeek : byMonth;
+    Object.keys(src).sort().reverse().forEach((k) => {
+      let label;
+      if (mode === 'week') {
+        const s = parseISO(k), e = new Date(s); e.setDate(e.getDate() + 6);
+        label = `${s.getDate()} ${MONTHS[s.getMonth()]} – ${e.getDate()} ${MONTHS[e.getMonth()]} ${e.getFullYear()}`;
+        if (k === thisWeek) label = 'This week';
+      } else {
+        const [y, m] = k.split('-').map(Number);
+        label = `${MONTHS[m - 1]} ${y}`;
+        if (k === thisMonth) label = 'This month';
+      }
+      const li = document.createElement('li');
+      li.innerHTML = `<span></span><span class="amt"></span>`;
+      li.children[0].textContent = label;
+      li.children[1].textContent = fmt(src[k]);
+      periods.append(li);
+    });
+
+    // recent entries (newest first)
+    const entries = $('entries');
+    entries.innerHTML = '';
+    const sorted = [...list].sort((a, b) => (b.date + b.id).localeCompare(a.date + a.id));
+    for (const e of sorted.slice(0, 50)) {
+      const d = parseISO(e.date);
+      const li = document.createElement('li');
+      li.innerHTML = `<span></span><span class="right"><span class="amt"></span><button class="del" type="button" aria-label="Delete">×</button></span>`;
+      li.children[0].textContent = `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+      li.querySelector('.amt').textContent = fmt(e.amount);
+      li.querySelector('.del').addEventListener('click', () => {
+        if (confirm(`Delete ${fmt(e.amount)} from ${li.children[0].textContent}?`)) {
+          save(load().filter((x) => x.id !== e.id));
+          render();
+        }
+      });
+      entries.append(li);
+    }
+    $('empty').style.display = list.length ? 'none' : 'block';
+  }
+
+  // ---------- export ----------
+  $('export').addEventListener('click', async () => {
+    const list = load().sort((a, b) => a.date.localeCompare(b.date));
+    const csv = 'date,amount_eur\n' + list.map((e) => `${e.date},${(e.amount / 100).toFixed(2)}`).join('\n');
+    const file = new File([csv], 'groceries.csv', { type: 'text/csv' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: 'Grocery backup' }); } catch {}
+    } else {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(file);
+      a.download = 'groceries.csv';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
+  });
+
+  // ---------- offline ----------
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+
+  render();
+})();
